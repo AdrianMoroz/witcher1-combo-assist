@@ -35,6 +35,11 @@ const BUTTON_UNCHECKED: usize = 0;
 const CLICK_NOTIFICATION: usize = 0;
 const COMBO_ERR: isize = -1;
 const EDIT_TEXT_LIMIT: usize = 64;
+// Standard EDIT control messages from WinUser.h. The bindings expose
+// other edit styles but not these message constants in WindowsAndMessaging.
+const EDIT_SET_SELECTION: u32 = 0x00B1;
+const EDIT_SCROLL_CARET: u32 = 0x00B7;
+const EDIT_SET_LIMIT_TEXT: u32 = 0x00C5;
 
 #[derive(Clone, Copy)]
 #[repr(u16)]
@@ -115,7 +120,7 @@ impl Builder {
     }
     fn edit(&self, title: &str, id: Id, rect: (i32,i32,i32,i32)) -> Result<HWND,String> {
         let hwnd = self.control("EDIT", title, Some(id), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32, rect)?;
-        unsafe { SendMessageW(hwnd, EM_SETLIMITTEXT, EDIT_TEXT_LIMIT, 0); }
+        unsafe { SendMessageW(hwnd, EDIT_SET_LIMIT_TEXT, EDIT_TEXT_LIMIT, 0); }
         Ok(hwnd)
     }
     fn combo(&self, id: Id, rect: (i32,i32,i32,i32)) -> Result<HWND,String> {
@@ -267,8 +272,8 @@ impl App {
         let joined = self.logs.iter().map(String::as_str).collect::<Vec<_>>().join("\r\n");
         text(self.controls.activity, &joined);
         unsafe {
-            SendMessageW(self.controls.activity, EM_SETSEL, usize::MAX, -1);
-            SendMessageW(self.controls.activity, EM_SCROLLCARET, 0, 0);
+            SendMessageW(self.controls.activity, EDIT_SET_SELECTION, usize::MAX, -1);
+            SendMessageW(self.controls.activity, EDIT_SCROLL_CARET, 0, 0);
         }
     }
 
