@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.log
+*.tmp
+*.npz
+*.exe
+/settings.json
+/cursor-profile.json
+/cursor-captures/

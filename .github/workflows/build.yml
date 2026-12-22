@@ -1,0 +1,71 @@
+name: Build and test Rust preview
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  portable-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup default stable
+      - run: cargo generate-lockfile
+      - run: cargo test --all-targets --locked
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup default stable
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo generate-lockfile
+      - run: cargo test --all-targets --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package native executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist
+          Copy-Item target/x86_64-pc-windows-msvc/release/witcher1-combo-assist.exe dist/Witcher1ComboAssist.exe
+          $hash = (Get-FileHash dist/Witcher1ComboAssist.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Witcher1ComboAssist.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Copy-Item Cargo.lock dist/Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Witcher1ComboAssist-Windows-x64
+          path: dist/
+          if-no-files-found: error
+  publish-first-preview:
+    needs: [portable-tests, windows-build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Witcher1ComboAssist-Windows-x64
+          path: dist
+      - name: Publish first successful build as an experimental pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.1.0-alpha.1
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Preview already published. Existing release is unchanged."
+            exit 0
+          fi
+          gh release create "$tag" dist/Witcher1ComboAssist.exe dist/SHA256SUMS.txt dist/Cargo.lock \
+            --target "$GITHUB_SHA" --prerelease --title "Rust preview v0.1.0-alpha.1" \
+            --notes "Automated Windows x64 build. Unit tests passed on Windows and Linux; actual Witcher gameplay and Windows UI still require hands-on testing. Use dry run first. Unsigned executable; source is available in this repository. No Python or Rust installation required for this build."

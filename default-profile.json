@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "capture_format": {
+    "size": 80,
+    "color_channels": 3,
+    "draw_offset": 4,
+    "background_gray": 96,
+    "background_alpha": 255,
+    "animation_frame": 0,
+    "fingerprint_algorithm": "sha256"
+  },
+  "positive": [
+    "55743bf1fd9d825f5d5e0c8eb1affec14446391b2b57508c99339392d08501cb"
+  ],
+  "negative": [
+    "1dd38e24305c7a7bd3959c265a629066a2e13e9cc86d57f5919029b2fd8671c7",
+    "f9639637e4af275b2439e52697030bab860a701931b29b0a5777fd9ab524ca2b"
+  ]
+}
