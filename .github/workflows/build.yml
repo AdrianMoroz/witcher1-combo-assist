@@ -47,6 +47,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       executable-sha256: ${{ steps.package.outputs.sha256 }}
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +63,8 @@ jobs:
         id: package
         shell: pwsh
         run: |
+          $release = & ./packaging/get-version.ps1
+          "version=$($release.Version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           New-Item -ItemType Directory -Force dist
           Copy-Item target/x86_64-pc-windows-msvc/release/witcher1-combo-assist.exe dist/Witcher1ComboAssist.exe
           $hash = (Get-FileHash dist/Witcher1ComboAssist.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -69,6 +72,7 @@ jobs:
           "$hash  Witcher1ComboAssist.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Copy-Item Cargo.lock dist/Cargo.lock
           @(
+            "Version: $($release.Version)"
             "Commit: $env:GITHUB_SHA"
             "Workflow run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             "Target: x86_64-pc-windows-msvc"
@@ -98,6 +102,7 @@ jobs:
       - name: Verify executable and release metadata
         env:
           EXPECTED_SHA256: ${{ needs.windows-build.outputs.executable-sha256 }}
+          EXPECTED_VERSION: ${{ needs.windows-build.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -109,6 +114,7 @@ jobs:
           [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
           printf '%s  Witcher1ComboAssist.exe\n' "$EXPECTED_SHA256" | sha256sum --check --strict
           tr -d '\r' < BUILD-INFO.txt | grep -Fx "Commit: $GITHUB_SHA"
+          tr -d '\r' < BUILD-INFO.txt | grep -Fx "Version: $EXPECTED_VERSION"
   attest-preview:
     # Trusted repository pushes only: PRs and scheduled runs cannot sign.
     # ci/provenance-test is a dedicated non-publishing validation branch.
@@ -166,14 +172,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.windows-build.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=v0.1.0-alpha.2
+          # Validate before constructing a tag or passing any release arguments.
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]
+          tr -d '\r' < dist/BUILD-INFO.txt | grep -Fx "Version: $RELEASE_VERSION"
+          tag="v$RELEASE_VERSION"
+          release_flags=()
+          title="Rust release $tag"
+          if [[ "$RELEASE_VERSION" == *-* ]]; then
+            release_flags+=(--prerelease)
+            title="Rust preview $tag"
+          fi
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "Preview already published. Existing release is unchanged."
             exit 0
           fi
           gh release create "$tag" dist/Witcher1ComboAssist.exe dist/SHA256SUMS.txt dist/Cargo.lock dist/BUILD-INFO.txt \
-            --target "$GITHUB_SHA" --prerelease --title "Rust preview v0.1.0-alpha.2" \
-            --notes "Windows and Linux tests, Clippy correctness checks, and RustSec audit passed. Input and resource handling hardened. Build provenance verified. Unsigned executable; alpha.2 gameplay requires retesting. Use dry run first."
+            --target "$GITHUB_SHA" "${release_flags[@]}" --title "$title" \
+            --generate-notes --notes "Windows and Linux tests, Clippy correctness checks, RustSec audit, artifact integrity and build provenance verified. Unsigned executable; use dry run first. See README and SECURITY.md for limitations and verification instructions."
