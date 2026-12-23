@@ -291,3 +291,27 @@ fn recycled_window_with_different_process_ends_chain() {
     assert_eq!(h.controller.phase, Phase::Ready);
     assert!(h.controller.enabled);
 }
+
+#[test]
+fn sha256_preserves_python_hex_and_profile_matching() {
+    // Independent Python hashlib vectors for 80x80 RGB buffers. The first
+    // begins with a zero nibble, so unpadded hexadecimal cannot pass.
+    let vectors = [
+        (2u8, "0eee6624e1bbf83ed3931ad0e3fbb04932201a65c1f4dc4a6b078b8ed2907415"),
+        (0u8, "17744bb6a4ed1d9d51d85d7eb645cde30352530d494233c434027f9e3193bae4"),
+        (255u8, "bd720a5704fa8160ef0a7dc2e31c155e89d6a314b3b0fec0f52f5cb8075381c6"),
+    ];
+    for (value, expected) in vectors {
+        let actual = fingerprint(&vec![value; RGB_LEN]).unwrap();
+        assert_eq!(actual.len(), 64);
+        assert_eq!(actual, expected);
+    }
+    let profile = Profile::new(
+        [vectors[0].1.to_string()].into_iter().collect(),
+        [vectors[1].1.to_string()].into_iter().collect(),
+    ).unwrap();
+    let reloaded = Profile::from_json(&profile.to_json().unwrap()).unwrap();
+    assert!(reloaded.matches(&vec![2; RGB_LEN]));
+    assert!(!reloaded.matches(&vec![0; RGB_LEN]));
+    assert!(!reloaded.matches(&vec![255; RGB_LEN]));
+}
