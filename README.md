@@ -8,7 +8,9 @@ game files, memory, difficulty settings or damage values are modified.
 This is the separate Rust port of the
 [Python reference edition](https://github.com/AdrianMoroz/witcher1-combo-assist-python).
 The original Python implementation remains available and was tested by its creator
-in actual gameplay. The first Rust preview must be tested separately.
+in actual gameplay. A Windows test build with the upgraded Rust dependencies
+was also tested by the creator: live combos, F8 and F12 worked. The optional
+windowed indicator and the final published executable still need retesting.
 
 ## Download and use
 
@@ -92,14 +94,27 @@ cargo test --all-targets --locked
 The prebuilt binary uses the Windows GUI subsystem and static MSVC C runtime.
 The executable still uses standard Windows system DLLs. GitHub Actions runs
 portable tests on Linux and Windows, compiles the release executable, and
-publishes the first passing build as an explicitly experimental pre-release.
-The committed Cargo.lock preserves the alpha.1 dependency resolution; CI uses
+publishes a new version on a passing push to main only when its tag does not
+already exist. The committed Cargo.lock pins dependency resolution; CI uses
 --locked, a fixed Rust toolchain, commit-pinned actions, and a RustSec audit.
 The executable includes Windows version metadata, and the release includes
-SHA256SUMS.txt and BUILD-INFO.txt. GitHub build attestation is attempted;
-check the release notes for its actual outcome. See SECURITY.md.
+SHA256SUMS.txt and BUILD-INFO.txt. Publication requires verified GitHub build
+attestation. See SECURITY.md.
 These measures improve provenance but do not imply bit-for-bit reproducibility
 or Authenticode signing.
+
+### Cutting a release
+
+On a separate branch, update only the application version in Cargo.toml and
+refresh Cargo.lock without updating dependency versions (for example, run
+`cargo check` without `--locked` once, inspect the lockfile diff, then run
+`cargo test --locked`). Do not use `cargo update` to perform a routine version
+bump. Supported release versions are X.Y.Z or X.Y.Z-alpha.N / beta.N / rc.N
+with numeric components in the Windows 16-bit range. The packaging script
+reads the version from locked Cargo metadata and generates the Windows resource
+file; CI uses that same version for BUILD-INFO.txt and the release tag. The
+existing published release is never overwritten. Review the PR and merge it
+only when ready to publish. Verify the resulting release and its provenance.
 
 ## Architecture
 
