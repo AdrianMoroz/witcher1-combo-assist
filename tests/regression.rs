@@ -7,7 +7,7 @@ use witcher1_combo_assist::{
 };
 
 fn ms(value: u64) -> Duration { Duration::from_millis(value) }
-const TARGET: Target = Target { window: 123, x: 100, y: 200 };
+const TARGET: Target = Target { window: 123, process_id: 456, x: 100, y: 200 };
 
 fn controls(target: Option<Target>, toggle: bool, mouse: bool, cancel: bool) -> Controls {
     Controls { target, toggle, mouse, cancel }
@@ -279,4 +279,15 @@ fn conflicting_labels_and_failed_frames_rejected() {
     assert!(c.train().is_err());
     c.append(vec![Frame { rgb: None, elapsed_ms: 0, label: None }]).unwrap();
     assert!(c.mark(Some(Label::Flame)).is_err());
+}
+
+#[test]
+fn recycled_window_with_different_process_ends_chain() {
+    let mut h = Harness::new();
+    h.arm();
+    h.manual_attack();
+    let changed = Target { process_id: TARGET.process_id + 1, ..TARGET };
+    assert!(!h.step(controls(Some(changed), false, false, false)));
+    assert_eq!(h.controller.phase, Phase::Ready);
+    assert!(h.controller.enabled);
 }

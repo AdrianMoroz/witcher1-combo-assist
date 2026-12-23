@@ -32,7 +32,7 @@ pub fn function_key(number: u8) -> i32 { i32::from(VK_F1) + i32::from(number) - 
 pub fn left_down() -> bool { down(i32::from(VK_LBUTTON)) }
 
 pub fn canceled() -> bool {
-    [VK_RBUTTON, VK_ESCAPE, VK_TAB, VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU]
+    [VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_ESCAPE, VK_TAB, VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU]
         .into_iter().any(|key| down(i32::from(key)))
         || (b'0'..=b'9').chain(b'A'..=b'Z').any(|key| down(i32::from(key)))
 }
@@ -47,20 +47,22 @@ pub fn sound(enabled: bool) {
     unsafe { MessageBeep(if enabled { MB_ICONASTERISK } else { MB_ICONEXCLAMATION }); }
 }
 
-fn is_witcher(hwnd: HWND) -> bool {
-    if hwnd.is_null() { return false; }
+fn witcher_pid(hwnd: HWND) -> Option<u32> {
+    if hwnd.is_null() { return None; }
     unsafe {
         let mut pid = 0;
-        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 { return false; }
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 { return None; }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() { return false; }
+        if process.is_null() { return None; }
         let mut buffer = vec![0u16; MAX_PROCESS_PATH];
         let mut len = buffer.len() as u32;
         let found = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) != 0;
         CloseHandle(process);
-        if !found { return false; }
-        let path = String::from_utf16_lossy(&buffer[..len as usize]);
-        path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(GAME_EXECUTABLE))
+        if !found { return None; }
+        let path = String::from_utf16_lossy(buffer.get(..len as usize)?);
+        let mut current_pid = 0;
+        if GetWindowThreadProcessId(hwnd, &mut current_pid) == 0 || current_pid != pid { return None; }
+        path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(GAME_EXECUTABLE)).then_some(pid)
     }
 }
 
@@ -80,13 +82,14 @@ fn client_rect(hwnd: HWND) -> Option<ClientRect> {
 /// For overlay placement only. The actual input guard also checks the pointer.
 pub fn foreground_game_rect() -> Option<ClientRect> {
     let hwnd = unsafe { GetForegroundWindow() };
-    if is_witcher(hwnd) { client_rect(hwnd) } else { None }
+    witcher_pid(hwnd)?;
+    client_rect(hwnd)
 }
 
 pub fn target() -> Option<Target> {
     unsafe {
         let hwnd = GetForegroundWindow();
-        if !is_witcher(hwnd) { return None; }
+        let pid = witcher_pid(hwnd)?;
         let bounds = client_rect(hwnd)?;
         let mut point: POINT = zeroed();
         if GetCursorPos(&mut point) == 0
@@ -98,7 +101,7 @@ pub fn target() -> Option<Target> {
         {
             return None;
         }
-        Some(Target { window: hwnd as usize, x: point.x, y: point.y })
+        Some(Target { window: hwnd as usize, process_id: pid, x: point.x, y: point.y })
     }
 }
 
@@ -109,10 +112,12 @@ fn mouse_event(flags: u32) -> INPUT {
     event
 }
 
+pub fn swapped_buttons() -> bool { unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 } }
+
 /// Recheck position, foreground and physical controls immediately before input.
 /// SendInput itself is not transactional with focus changes; a tiny race remains.
 pub fn click(expected: Target, prefs: &Preferences) -> bool {
-    if target() != Some(expected) || left_down() || canceled()
+    if swapped_buttons() || target() != Some(expected) || left_down() || canceled()
         || down(function_key(prefs.exit_key)) || down(function_key(prefs.toggle_key))
     {
         return false;
@@ -203,14 +208,19 @@ impl CursorCapture {
                 return None;
             }
             if GdiFlush() == 0 { return None; }
-            let pixels = slice::from_raw_parts_mut(self.pixels, CAPTURE_SIZE * CAPTURE_SIZE * BGRA_CHANNELS);
-            for pixel in pixels.chunks_exact_mut(BGRA_CHANNELS) {
-                pixel.copy_from_slice(&[BACKGROUND_GRAY, BACKGROUND_GRAY, BACKGROUND_GRAY, BACKGROUND_ALPHA]);
+            // Do not retain a Rust slice across GDI writes to the same memory.
+            {
+                let pixels = slice::from_raw_parts_mut(self.pixels, CAPTURE_SIZE * CAPTURE_SIZE * BGRA_CHANNELS);
+                for pixel in pixels.chunks_exact_mut(BGRA_CHANNELS) {
+                    pixel.copy_from_slice(&[BACKGROUND_GRAY, BACKGROUND_GRAY, BACKGROUND_GRAY, BACKGROUND_ALPHA]);
+                }
             }
             if DrawIconEx(self.dc, DRAW_OFFSET, DRAW_OFFSET, info.hCursor, 0, 0,
                 ANIMATION_FRAME, null_mut(), DI_NORMAL) == 0 || GdiFlush() == 0 {
                 return None;
             }
+            // GdiFlush completed; the DIB remains owned by this capture.
+            let pixels = slice::from_raw_parts(self.pixels, CAPTURE_SIZE * CAPTURE_SIZE * BGRA_CHANNELS);
             let mut rgb = Vec::with_capacity(RGB_LEN);
             for pixel in pixels.chunks_exact(BGRA_CHANNELS) {
                 rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
@@ -224,8 +234,9 @@ impl Drop for CursorCapture {
     fn drop(&mut self) {
         unsafe {
             if !self.dc.is_null() && !self.previous.is_null() { SelectObject(self.dc, self.previous); }
-            if !self.bitmap.is_null() { DeleteObject(self.bitmap); }
+            // Delete the DC first so a failed reselection cannot leave the bitmap selected.
             if !self.dc.is_null() { DeleteDC(self.dc); }
+            if !self.bitmap.is_null() { DeleteObject(self.bitmap); }
         }
     }
 }

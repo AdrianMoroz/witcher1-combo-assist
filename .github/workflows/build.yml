@@ -1,10 +1,12 @@
-name: Build and test Rust preview
+name: Build and verify Rust preview
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '21 6 * * 1'
 
 permissions:
   contents: read
@@ -13,23 +15,47 @@ concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: '1.100.1'
+
 jobs:
   portable-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup default stable
-      - run: cargo generate-lockfile
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+      - run: rustup default "$RUST_TOOLCHAIN"
       - run: cargo test --all-targets --locked
+      - run: cargo clippy --all-targets --locked -- -D clippy::correctness
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - run: rustup default "$RUST_TOOLCHAIN"
+      - run: cargo install cargo-audit --version 0.22.0 --locked
+      - run: cargo audit --file Cargo.lock
   windows-build:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup default stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component clippy
+      - run: rustup default $env:RUST_TOOLCHAIN
       - run: rustup target add x86_64-pc-windows-msvc
-      - run: cargo generate-lockfile
       - run: cargo test --all-targets --locked --target x86_64-pc-windows-msvc
-      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - run: cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D clippy::correctness
+      - name: Build with Windows version metadata
+        run: ./packaging/build-windows.ps1
       - name: Package native executable
         shell: pwsh
         run: |
@@ -38,34 +64,56 @@ jobs:
           $hash = (Get-FileHash dist/Witcher1ComboAssist.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Witcher1ComboAssist.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Copy-Item Cargo.lock dist/Cargo.lock
-      - uses: actions/upload-artifact@v4
+          @(
+            "Commit: $env:GITHUB_SHA"
+            "Workflow run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Target: x86_64-pc-windows-msvc"
+            "Runner image: $env:ImageOS $env:ImageVersion"
+            "Executable SHA256: $hash"
+            "Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant())"
+            (rustc -Vv)
+            (cargo -V)
+          ) | Set-Content -Encoding utf8 dist/BUILD-INFO.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Witcher1ComboAssist-Windows-x64
           path: dist/
           if-no-files-found: error
-  publish-first-preview:
-    needs: [portable-tests, windows-build]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  publish-preview:
+    needs: [portable-tests, windows-build, dependency-audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Witcher1ComboAssist-Windows-x64
           path: dist
-      - name: Publish first successful build as an experimental pre-release
+      - name: Verify packaged executable
+        run: cd dist && sha256sum --check SHA256SUMS.txt
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/Witcher1ComboAssist.exe
+        continue-on-error: true
+      - name: Publish passing experimental preview
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PROVENANCE: ${{ steps.provenance.outcome }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=v0.1.0-alpha.1
+          tag=v0.1.0-alpha.2
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "Preview already published. Existing release is unchanged."
             exit 0
           fi
-          gh release create "$tag" dist/Witcher1ComboAssist.exe dist/SHA256SUMS.txt dist/Cargo.lock \
-            --target "$GITHUB_SHA" --prerelease --title "Rust preview v0.1.0-alpha.1" \
-            --notes "Automated Windows x64 build. Unit tests passed on Windows and Linux; actual Witcher gameplay and Windows UI still require hands-on testing. Use dry run first. Unsigned executable; source is available in this repository. No Python or Rust installation required for this build."
+          gh release create "$tag" dist/Witcher1ComboAssist.exe dist/SHA256SUMS.txt dist/Cargo.lock dist/BUILD-INFO.txt \
+            --target "$GITHUB_SHA" --prerelease --title "Rust preview v0.1.0-alpha.2" \
+            --notes "Windows and Linux tests, Clippy correctness checks, and RustSec audit passed. Input and resource handling hardened. Build attestation step: $PROVENANCE. Unsigned executable; alpha.2 gameplay requires retesting. Use dry run first."

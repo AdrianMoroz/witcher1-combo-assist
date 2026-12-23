@@ -6,6 +6,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub window: usize,
+    pub process_id: u32,
     pub x: i32,
     pub y: i32,
 }
@@ -163,7 +164,7 @@ impl Controller {
             log.push("Game restored. Waiting for a fresh manual click.".into());
             return false;
         }
-        if self.anchor.is_some_and(|anchor| anchor.window != target.window) {
+        if self.anchor.is_some_and(|anchor| anchor.window != target.window || anchor.process_id != target.process_id) {
             self.end_chain("game window changed", log);
             return false;
         }

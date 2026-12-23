@@ -294,6 +294,9 @@ impl App {
 
     fn start(&mut self, mode: Id) -> Result<(), String> {
         if self.session.is_some() { return Err("Stop the current session first.".into()); }
+        if matches!(mode, Id::Live) && native::swapped_buttons() {
+            return Err("Live mode currently requires the standard left-primary mouse layout. Dry run is available.".into());
+        }
         let prefs = self.controls.preferences()?;
         let selected_mode = match mode {
             Id::Record => {
@@ -385,13 +388,14 @@ impl App {
         let mut stop = false;
         match &mut session.mode {
             Mode::Assist { live, controller, profile } => {
-                if native::down(native::function_key(session.prefs.exit_key)) {
+                if native::down(native::function_key(session.prefs.exit_key)) || (*live && native::swapped_buttons()) {
                     stop = true;
                 } else {
                     let target = native::target();
                     let controls = Controls {
                         target, toggle: native::down(native::function_key(session.prefs.toggle_key)),
-                        mouse: native::left_down(), cancel: native::canceled(),
+                        mouse: target.is_some() && native::left_down(),
+                        cancel: target.is_some() && native::canceled(),
                     };
                     let prior = controller.enabled;
                     let mut messages = Vec::new();
@@ -571,7 +575,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             0
         }
         WM_CLOSE => {
-            APP.with(|cell| {
+            // A modal dialog can dispatch nested messages while App is borrowed.
+            // Do not destroy its HWND/control handles until the outer callback returns.
+            let can_close = APP.with(|cell| {
                 if let Ok(mut app) = cell.try_borrow_mut() {
                     if let Some(app) = app.as_mut() {
                         if app.session.is_some() { app.stop(); }
@@ -579,9 +585,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                             let _ = app.storage.save_preferences(&prefs);
                         }
                     }
-                }
+                    true
+                } else { false }
             });
-            DestroyWindow(hwnd);
+            if can_close { DestroyWindow(hwnd); }
             0
         }
         WM_DESTROY => {
@@ -632,8 +639,10 @@ fn create_panel() -> Result<(), String> {
         if let Some(error) = settings_error { app.log(format!("Invalid settings; defaults restored: {error}")); }
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         if SetTimer(hwnd, TIMER_ID, TIMER_MS, None) == 0 {
+            let error = native::last_error("Start polling timer");
             DestroyWindow(hwnd);
-            return Err(native::last_error("Start polling timer"));
+            APP.with(|cell| { cell.borrow_mut().take(); });
+            return Err(error);
         }
         ShowWindow(hwnd, SW_SHOW);
         APP.with(|cell| {
@@ -643,8 +652,10 @@ fn create_panel() -> Result<(), String> {
         loop {
             let result = GetMessageW(&mut msg, null_mut(), 0, 0);
             if result <= 0 {
+                let error = (result < 0).then(|| native::last_error("Message loop"));
+                if error.is_some() { DestroyWindow(hwnd); }
                 APP.with(|cell| { cell.borrow_mut().take(); });
-                if result < 0 { return Err(native::last_error("Message loop")); }
+                if let Some(error) = error { return Err(error); }
                 break;
             }
             if IsDialogMessageW(hwnd, &msg) == 0 {

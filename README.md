@@ -30,8 +30,8 @@ in actual gameplay. The first Rust preview must be tested separately.
 The program starts OFF in every session, and enabling it requires a foreground
 `witcher.exe` window with the pointer inside the game client. While ON, it stays
 enabled across enemies. Focus loss, movement, other controls and inactivity end
-the current chain. Returning to the game requires a fresh manual click. The
-program cannot recognize actual enemies or menu states: turn it off before
+the current chain. Returning to the game requires a fresh manual click. Live mode refuses swapped primary mouse buttons rather than guessing input
+semantics. The program cannot recognize actual enemies or menu states: turn it off before
 opening inventory, dialogue or menus. Do not run multiple copies or the Python
 version at the same time. The shared session mutex also rejects overlapping
 sessions with Python v0.6+.
@@ -84,17 +84,22 @@ On Windows, install stable Rust using [rustup](https://rustup.rs/) and the
 Visual Studio C++ Build Tools with Windows SDK. Then:
 
 ```powershell
-cargo test --all-targets
-cargo build --release --target x86_64-pc-windows-msvc
+cargo test --all-targets --locked
+# From PowerShell with a Windows SDK installed:
+./packaging/build-windows.ps1
 ```
 
 The prebuilt binary uses the Windows GUI subsystem and static MSVC C runtime.
 The executable still uses standard Windows system DLLs. GitHub Actions runs
 portable tests on Linux and Windows, compiles the release executable, and
 publishes the first passing build as an explicitly experimental pre-release.
-The build's checksum and resolved Cargo.lock accompany the executable.
-The first build resolves dependencies on the runner; future release builds
-should commit a reviewed lockfile for reproducibility.
+The committed Cargo.lock preserves the alpha.1 dependency resolution; CI uses
+--locked, a fixed Rust toolchain, commit-pinned actions, and a RustSec audit.
+The executable includes Windows version metadata, and the release includes
+SHA256SUMS.txt and BUILD-INFO.txt. GitHub build attestation is attempted;
+check the release notes for its actual outcome. See SECURITY.md.
+These measures improve provenance but do not imply bit-for-bit reproducibility
+or Authenticode signing.
 
 ## Architecture
 
@@ -114,8 +119,8 @@ processing can delay sampling; it is not real-time. A fresh flame must be
 confirmed twice after at least two clear frames. There is a minimum 240 ms
 cooldown, a per-chain limit of 8 clicks, 5-second inactivity timeout, and a
 45-second maximum chain duration. Before each real click the foreground
-window, pointer position and manual controls are checked again. A small
-focus race is still possible. "Clicked" means the OS accepted the input
+window, pointer position and manual controls are checked again. The game is identified by its executable basename, foreground window and
+process ID, not a cryptographic identity check. A small focus race is still possible. "Clicked" means the OS accepted the input
 events, not guaranteed game acceptance.
 
 ## First-preview validation checklist
