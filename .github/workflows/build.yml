@@ -45,6 +45,8 @@ jobs:
   windows-build:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      executable-sha256: ${{ steps.package.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,11 +59,13 @@ jobs:
       - name: Build with Windows version metadata
         run: ./packaging/build-windows.ps1
       - name: Package native executable
+        id: package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist
           Copy-Item target/x86_64-pc-windows-msvc/release/witcher1-combo-assist.exe dist/Witcher1ComboAssist.exe
           $hash = (Get-FileHash dist/Witcher1ComboAssist.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "$hash  Witcher1ComboAssist.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Copy-Item Cargo.lock dist/Cargo.lock
           @(
@@ -74,13 +78,39 @@ jobs:
             (rustc -Vv)
             (cargo -V)
           ) | Set-Content -Encoding utf8 dist/BUILD-INFO.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Witcher1ComboAssist-Windows-x64
           path: dist/
           if-no-files-found: error
+  verify-artifact:
+    # Exercise the actual download action on PRs without publication privileges.
+    needs: windows-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Witcher1ComboAssist-Windows-x64
+          path: dist
+      - name: Verify executable and release metadata
+        env:
+          EXPECTED_SHA256: ${{ needs.windows-build.outputs.executable-sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for file in Witcher1ComboAssist.exe SHA256SUMS.txt Cargo.lock BUILD-INFO.txt; do
+            test -s "$file"
+          done
+          sha256sum --check --strict SHA256SUMS.txt
+          [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  Witcher1ComboAssist.exe\n' "$EXPECTED_SHA256" | sha256sum --check --strict
+          tr -d '\r' < BUILD-INFO.txt | grep -Fx "Commit: $GITHUB_SHA"
   publish-preview:
-    needs: [portable-tests, windows-build, dependency-audit]
+    needs: [portable-tests, windows-build, dependency-audit, verify-artifact]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -89,7 +119,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Witcher1ComboAssist-Windows-x64
           path: dist
