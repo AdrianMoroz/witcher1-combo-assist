@@ -2,7 +2,7 @@ name: Build and verify Rust preview
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/provenance-test]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -109,13 +109,15 @@ jobs:
           [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
           printf '%s  Witcher1ComboAssist.exe\n' "$EXPECTED_SHA256" | sha256sum --check --strict
           tr -d '\r' < BUILD-INFO.txt | grep -Fx "Commit: $GITHUB_SHA"
-  publish-preview:
+  attest-preview:
+    # Trusted repository pushes only: PRs and scheduled runs cannot sign.
+    # ci/provenance-test is a dedicated non-publishing validation branch.
     needs: [portable-tests, windows-build, dependency-audit, verify-artifact]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/provenance-test')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     steps:
@@ -123,19 +125,47 @@ jobs:
         with:
           name: Witcher1ComboAssist-Windows-x64
           path: dist
-      - name: Verify packaged executable
-        run: cd dist && sha256sum --check SHA256SUMS.txt
+      - name: Verify executable before signing
+        env:
+          EXPECTED_SHA256: ${{ needs.windows-build.outputs.executable-sha256 }}
+        run: |
+          cd dist
+          printf '%s  Witcher1ComboAssist.exe\n' "$EXPECTED_SHA256" | sha256sum --check --strict
       - name: Attest build provenance
-        id: provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/Witcher1ComboAssist.exe
-        continue-on-error: true
+      - name: Verify signed attestation against this source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify dist/Witcher1ComboAssist.exe \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+  publish-preview:
+    needs: [portable-tests, windows-build, dependency-audit, verify-artifact, attest-preview]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Witcher1ComboAssist-Windows-x64
+          path: dist
+      - name: Verify packaged executable
+        env:
+          EXPECTED_SHA256: ${{ needs.windows-build.outputs.executable-sha256 }}
+        run: |
+          cd dist
+          sha256sum --check --strict SHA256SUMS.txt
+          printf '%s  Witcher1ComboAssist.exe\n' "$EXPECTED_SHA256" | sha256sum --check --strict
       - name: Publish passing experimental preview
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PROVENANCE: ${{ steps.provenance.outcome }}
         shell: bash
         run: |
           set -euo pipefail
@@ -146,4 +176,4 @@ jobs:
           fi
           gh release create "$tag" dist/Witcher1ComboAssist.exe dist/SHA256SUMS.txt dist/Cargo.lock dist/BUILD-INFO.txt \
             --target "$GITHUB_SHA" --prerelease --title "Rust preview v0.1.0-alpha.2" \
-            --notes "Windows and Linux tests, Clippy correctness checks, and RustSec audit passed. Input and resource handling hardened. Build attestation step: $PROVENANCE. Unsigned executable; alpha.2 gameplay requires retesting. Use dry run first."
+            --notes "Windows and Linux tests, Clippy correctness checks, and RustSec audit passed. Input and resource handling hardened. Build provenance verified. Unsigned executable; alpha.2 gameplay requires retesting. Use dry run first."
