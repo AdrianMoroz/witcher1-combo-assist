@@ -79,6 +79,7 @@ Local settings and the optional custom profile are saved under
 `%LOCALAPPDATA%\Witcher1ComboAssist\Rust\`. No telemetry or remote service is
 used. Activity messages are held only in the control panel (copy with Ctrl+C).
 Remove the executable and this local directory to uninstall.
+See the [Privacy policy](PRIVACY.md) for details on local processing, retention and deletion.
 
 ## Developer setup
 
